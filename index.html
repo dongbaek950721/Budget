@@ -338,6 +338,7 @@
       border-radius: 10px;
       cursor: pointer;
       touch-action: manipulation;
+      flex-shrink: 0;
     }
 
     .btn-primary {
@@ -825,7 +826,7 @@
           <div class="card-header">
             <div>
               <div class="card-title">고정지출외 지출항목</div>
-              <div class="card-sub">카테고리별 사용액은 신용카드 포함 전체 지출 기준으로 합산됩니다</div>
+              <div class="card-sub">항목별 예산 설정·수정·삭제를 바로 할 수 있습니다</div>
             </div>
             <button type="button" class="btn-sm" onclick="openCategoryModal()">+ 항목/예산</button>
           </div>
@@ -1058,9 +1059,10 @@
     <div class="modal-backdrop" id="category-modal" onclick="handleBackdropClick(event, 'category-modal')">
       <div class="modal-box">
         <div class="card-header">
-          <div class="card-title">지출 항목 및 목표 예산 설정</div>
+          <div class="card-title" id="category-modal-title">지출 항목 및 목표 예산 설정</div>
           <button type="button" class="mini-btn" onclick="closeModal('category-modal')">닫기</button>
         </div>
+        <input type="hidden" id="cat-original-name" value="" />
         <div class="form-group">
           <label for="cat-name-input">지출 항목명</label>
           <input type="text" id="cat-name-input" autocomplete="off" placeholder="예: 식비, 카페·간식, 카드할부, 모임비" />
@@ -1069,7 +1071,10 @@
           <label for="cat-budget-input">월 목표 예산 (원, 1원 단위 가능 · 0원 시 제한 없음)</label>
           <input type="number" id="cat-budget-input" min="0" step="1" inputmode="numeric" placeholder="0" />
         </div>
-        <button type="button" class="btn-primary" id="btn-save-category">항목 저장하기</button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn-primary" id="btn-save-category">항목 저장하기</button>
+          <button type="button" class="btn-danger" id="btn-delete-category-modal" style="display:none; width:88px; flex-shrink:0;">삭제</button>
+        </div>
       </div>
     </div>
 
@@ -1390,18 +1395,21 @@
           html += `
             <div class="list-row" style="flex-direction:column; align-items:stretch; gap:7px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0;">
                   <strong style="font-size:14px;">${escapeHtml(name)}</strong>
                   ${badgeHtml}
                 </div>
-                <button type="button" class="mini-btn" onclick="openCategoryModal('${escapeAttr(name)}', ${budget})">예산 ${formatWon(budget)}</button>
+                <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                  <button type="button" class="mini-btn" onclick="openCategoryModal('${escapeAttr(name)}', ${budget})">수정</button>
+                  <button type="button" class="mini-btn del" onclick="deleteCategory('${escapeAttr(name)}')">삭제</button>
+                </div>
               </div>
               <div class="progress-track" style="height:8px;">
                 <div class="progress-fill" style="width:${Math.min(100, pct)}%; background:${fillColor};"></div>
               </div>
               <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-sub);">
                 <span>당월 지출 <strong style="color:var(--text-main);">${formatWon(spent)}</strong></span>
-                <span>${budget > 0 ? (budget - spent < 0 ? `${formatWon(spent - budget)} 초과` : `남은 예산 ${formatWon(budget - spent)}`) : '목표 예산 0원'}</span>
+                <span>${budget > 0 ? (budget - spent < 0 ? `${formatWon(spent - budget)} 초과` : `예산 ${formatWon(budget)} · 남은 ${formatWon(budget - spent)}`) : '목표 예산 미설정'}</span>
               </div>
             </div>
           `;
@@ -1846,12 +1854,35 @@
     });
 
     function openCategoryModal(name = '', budget = '') {
+      const isEdit = Boolean(name);
+      document.getElementById('category-modal-title').textContent = isEdit
+        ? '지출 항목 및 목표 예산 수정'
+        : '지출 항목 및 목표 예산 추가';
+      document.getElementById('cat-original-name').value = name;
       document.getElementById('cat-name-input').value = name;
       document.getElementById('cat-budget-input').value = budget > 0 ? budget : '';
+      document.getElementById('btn-delete-category-modal').style.display = isEdit ? 'block' : 'none';
       openModal('category-modal', 'cat-name-input');
     }
 
+    function deleteCategory(name) {
+      if (!name) return;
+      state.categories = state.categories.filter(c => c.name !== name);
+      saveState();
+      closeModal('category-modal');
+      renderAll();
+      showToast(`'${name}' 지출 항목이 삭제되었습니다.`);
+    }
+
+    document.getElementById('btn-delete-category-modal').addEventListener('click', () => {
+      const origName = document.getElementById('cat-original-name').value.trim();
+      if (origName) {
+        deleteCategory(origName);
+      }
+    });
+
     document.getElementById('btn-save-category').addEventListener('click', () => {
+      const origName = document.getElementById('cat-original-name').value.trim();
       const name = document.getElementById('cat-name-input').value.trim();
       const budget = Math.max(0, parseInt(document.getElementById('cat-budget-input').value, 10) || 0);
       if (!name) {
@@ -1859,6 +1890,16 @@
         focusLater(document.getElementById('cat-name-input'));
         return;
       }
+
+      if (origName && origName !== name) {
+        state.categories = state.categories.filter(c => c.name !== origName);
+        state.transactions.forEach(tx => {
+          if (tx.type === 'expense' && tx.category === origName) {
+            tx.category = name;
+          }
+        });
+      }
+
       const existing = state.categories.find(c => c.name === name);
       if (existing) existing.budget = budget;
       else state.categories.push({ name, budget });
@@ -1866,7 +1907,7 @@
       saveState();
       closeModal('category-modal');
       renderAll();
-      showToast('항목 및 목표 예산이 저장되었습니다.');
+      showToast(origName ? '항목 및 목표 예산이 수정되었습니다.' : '항목 및 목표 예산이 저장되었습니다.');
     });
 
     document.getElementById('btn-open-alerts').addEventListener('click', () => {
